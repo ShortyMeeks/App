@@ -13,17 +13,14 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Logout
-import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -31,7 +28,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -45,10 +41,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.inclusive.model.UserRole
 import com.example.inclusive.ui.components.DiscreetDisguiseScreen
 import com.example.inclusive.ui.components.PinLockScreen
@@ -73,12 +67,12 @@ class MainActivity : ComponentActivity() {
             MyApplicationTheme {
                 val currentRole by viewModel.currentRole.collectAsState()
                 val isAuthenticated by viewModel.isAuthenticated.collectAsState()
+                val isLoadingRole by viewModel.isLoadingRole.collectAsState()
                 val isDiscreetMode by viewModel.isDiscreetMode.collectAsState()
                 val isLocked by viewModel.isLocked.collectAsState()
                 val studentProfile by viewModel.studentProfile.collectAsState()
                 val courses by viewModel.courses.collectAsState()
                 val consents by viewModel.consents.collectAsState()
-                val selectedCourseId by viewModel.selectedCourseId.collectAsState()
                 val userMessage by viewModel.userMessage.collectAsState()
 
                 val snackbarHostState = remember { SnackbarHostState() }
@@ -92,7 +86,16 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                if (isLocked) {
+                // 1. PANTALLA DE CARGA MIENTRAS VALIDAMOS EL ROL
+                if (isLoadingRole) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                    return@MyApplicationTheme
+                }
+
+                // 2. LUEGO EL PIN (SOLO PARA ESTUDIANTES)
+                if (isLocked && currentRole == UserRole.STUDENT) {
                     PinLockScreen(viewModel = viewModel, onUnlocked = { viewModel.toggleLock() })
                     return@MyApplicationTheme
                 }
@@ -128,7 +131,7 @@ class MainActivity : ComponentActivity() {
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     topBar = {
                         TopAppBar(
-                            modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars), // <-- Ajuste para la cámara
+                            modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
                             title = {
                                 Column {
                                     Text(
@@ -143,27 +146,29 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             actions = {
-                                // Botones con espacio reducido y tamaños controlados
                                 Row(
                                     modifier = Modifier.padding(end = 4.dp),
                                     horizontalArrangement = Arrangement.spacedBy(0.dp)
                                 ) {
-                                    IconButton(onClick = { viewModel.toggleDiscreetMode() }) {
-                                        Icon(
-                                            imageVector = Icons.Default.VisibilityOff,
-                                            contentDescription = "Modo Discreto",
-                                            tint = Color(0xFF0F766E),
-                                            modifier = Modifier.size(22.dp) // Tamaño controlado
-                                        )
+                                    if (currentRole == UserRole.STUDENT) {
+                                        IconButton(onClick = { viewModel.toggleDiscreetMode() }) {
+                                            Icon(
+                                                imageVector = Icons.Default.VisibilityOff,
+                                                contentDescription = "Modo Discreto",
+                                                tint = Color(0xFF0F766E),
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                        IconButton(onClick = { viewModel.toggleLock() }) {
+                                            Icon(
+                                                imageVector = Icons.Default.Lock,
+                                                contentDescription = "Bloquear",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
                                     }
-                                    IconButton(onClick = { viewModel.toggleLock() }) {
-                                        Icon(
-                                            imageVector = Icons.Default.Lock,
-                                            contentDescription = "Bloquear",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    }
+
                                     IconButton(onClick = { showPrivacyNoticeDialog = true }) {
                                         Icon(
                                             imageVector = Icons.Default.Shield,
@@ -188,7 +193,6 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 ) { paddingValues ->
-                    // Aquí aplicamos el padding para que la lista no se meta debajo de la cámara ni de los botones
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -208,10 +212,7 @@ class MainActivity : ComponentActivity() {
                             UserRole.TEACHER -> {
                                 TeacherClassroomScreen(
                                     viewModel = viewModel,
-                                    profile = studentProfile,
-                                    courses = courses,
-                                    consents = consents,
-                                    selectedCourseId = selectedCourseId
+                                    consents = consents
                                 )
                             }
                         }
