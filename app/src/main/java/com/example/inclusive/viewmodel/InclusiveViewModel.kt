@@ -2,197 +2,109 @@ package com.example.inclusive.viewmodel
 
 import android.app.Application
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.inclusive.data.AppDatabase
-import com.example.inclusive.data.AuditLogEntity
-import com.example.inclusive.data.ConsentGrantEntity
-import com.example.inclusive.data.CourseEntity
-import com.example.inclusive.data.JsonConverters
-import com.example.inclusive.data.StudentProfileEntity
 import com.example.inclusive.data.firebase.FirebaseService
-import com.example.inclusive.model.Accommodation
-import com.example.inclusive.model.AccommodationCategory
-import com.example.inclusive.model.AuditActionType
-import com.example.inclusive.model.AuditLogEntry
-import com.example.inclusive.model.ClinicalDetails
-import com.example.inclusive.model.CommunicationPreferences
-import com.example.inclusive.model.ConsentGrant
-import com.example.inclusive.model.Course
-import com.example.inclusive.model.EmergencyCrisisProtocol
-import com.example.inclusive.model.StudentProfile
-import com.example.inclusive.model.UserRole
+import com.example.inclusive.model.*
 import com.example.inclusive.pdf.PdfExportManager
 import com.example.inclusive.pdf.ShareManager
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.UUID
 
 class InclusiveViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = AppDatabase.getDatabase(application, viewModelScope)
-    private val dao = db.dao()
     val firebaseService = FirebaseService(application)
     private val pdfExportManager = PdfExportManager(application)
+    private val prefs: SharedPreferences = application.getSharedPreferences("AppSecurityPrefs", Context.MODE_PRIVATE)
 
-    // Current Active Role
     private val _currentRole = MutableStateFlow(UserRole.STUDENT)
     val currentRole: StateFlow<UserRole> = _currentRole.asStateFlow()
 
-    // Auth state
     private val _isAuthenticated = MutableStateFlow(firebaseService.currentUser != null)
     val isAuthenticated: StateFlow<Boolean> = _isAuthenticated.asStateFlow()
 
-    // Discreet Mode ("Privacy Shield" disguise)
+    // NUEVO ESTADO: PARA SABER SI ESTAMOS CARGANDO EL ROL
+    private val _isLoadingRole = MutableStateFlow(firebaseService.currentUser != null)
+    val isLoadingRole: StateFlow<Boolean> = _isLoadingRole.asStateFlow()
+
     private val _isDiscreetMode = MutableStateFlow(false)
     val isDiscreetMode: StateFlow<Boolean> = _isDiscreetMode.asStateFlow()
 
-    // Security PIN Lock
     private val _isLocked = MutableStateFlow(false)
     val isLocked: StateFlow<Boolean> = _isLocked.asStateFlow()
-    val securityPin = "1234"
 
-    // Selected Course for Teacher View
-    private val _selectedCourseId = MutableStateFlow<String?>("course_cs301")
+    private val _selectedCourseId = MutableStateFlow<String?>(null)
     val selectedCourseId: StateFlow<String?> = _selectedCourseId.asStateFlow()
 
-    // Last exported file
     private val _lastExportedFile = MutableStateFlow<File?>(null)
     val lastExportedFile: StateFlow<File?> = _lastExportedFile.asStateFlow()
 
     private val _userMessage = MutableStateFlow<String?>(null)
     val userMessage: StateFlow<String?> = _userMessage.asStateFlow()
 
-    // Users list for Administrator dashboard
-    private val _allUsers = MutableStateFlow<List<Map<String, Any>>>(emptyList())
-    val allUsers: StateFlow<List<Map<String, Any>>> = _allUsers.asStateFlow()
+    private val _studentProfile = MutableStateFlow<StudentProfile?>(null)
+    val studentProfile: StateFlow<StudentProfile?> = _studentProfile.asStateFlow()
 
-    // Student profile flow (persisted in Room with Firestore sync)
-    val studentProfile: StateFlow<StudentProfile?> = dao.getStudentProfileFlow("student_sofia_2024")
-        .combine(_currentRole) { entity, _ ->
-            entity?.let { toDomainProfile(it) }
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    private val _courses = MutableStateFlow<List<Course>>(emptyList())
+    val courses: StateFlow<List<Course>> = _courses.asStateFlow()
 
-    // Courses flow
-    val courses: StateFlow<List<Course>> = dao.getAllCoursesFlow()
-        .combine(_currentRole) { list, _ ->
-            list.map {
-                Course(
-                    id = it.id,
-                    code = it.code,
-                    name = it.name,
-                    teacherId = it.teacherId,
-                    teacherName = it.teacherName,
-                    schedule = it.schedule,
-                    semester = it.semester
-                )
-            }
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    // Consents flow
-    val consents: StateFlow<List<ConsentGrant>> = dao.getAllConsentsFlow()
-        .combine(_currentRole) { list, _ ->
-            list.map {
-                ConsentGrant(
-                    id = it.id,
-                    studentId = it.studentId,
-                    studentName = it.studentName,
-                    teacherId = it.teacherId,
-                    teacherName = it.teacherName,
-                    courseId = it.courseId,
-                    courseName = it.courseName,
-                    academicTerm = it.academicTerm,
-                    shareAccommodations = it.shareAccommodations,
-                    shareCommunicationPrefs = it.shareCommunicationPrefs,
-                    shareEmergencyProtocol = it.shareEmergencyProtocol,
-                    shareClinicalDiagnosis = it.shareClinicalDiagnosis,
-                    grantedAtMillis = it.grantedAtMillis,
-                    expiresAtMillis = it.expiresAtMillis,
-                    isRevoked = it.isRevoked
-                )
-            }
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    // Audit logs flow
-    val auditLogs: StateFlow<List<AuditLogEntry>> = dao.getAllAuditLogsFlow()
-        .combine(_currentRole) { list, _ ->
-            list.map {
-                val action = try {
-                    AuditActionType.valueOf(it.actionType)
-                } catch (e: Exception) {
-                    AuditActionType.VIEW_CLASSROOM_PROFILE
-                }
-                val role = try {
-                    UserRole.valueOf(it.actorRole)
-                } catch (e: Exception) {
-                    UserRole.STUDENT
-                }
-                AuditLogEntry(
-                    id = it.id,
-                    timestampMillis = it.timestampMillis,
-                    actorName = it.actorName,
-                    actorRole = role,
-                    courseName = it.courseName,
-                    actionType = action,
-                    details = it.details
-                )
-            }
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val _consents = MutableStateFlow<List<ConsentGrant>>(emptyList())
+    val consents: StateFlow<List<ConsentGrant>> = _consents.asStateFlow()
 
     init {
-        syncFromCloud()
+        viewModelScope.launch {
+            if (firebaseService.currentUser != null) {
+                // VALIDAMOS EL ROL ANTES DE DIBUJAR NADA
+                val role = firebaseService.getUserRole()
+                _currentRole.value = role
+                _isLocked.value = (role == UserRole.STUDENT) && hasPinConfigured()
+                syncFromCloud()
+            }
+            // TERMINAMOS DE CARGAR EL ROL
+            _isLoadingRole.value = false
+        }
     }
 
     fun syncFromCloud() {
         viewModelScope.launch {
-            // Check if user has saved profile in Firestore
-            val cloudProfile = firebaseService.getStudentProfile()
-            if (cloudProfile != null) {
-                dao.insertOrUpdateProfile(toProfileEntity(cloudProfile))
+            if (_currentRole.value == UserRole.STUDENT) {
+                val cloudProfile = firebaseService.getStudentProfile()
+                if (cloudProfile != null) _studentProfile.value = cloudProfile
+                _courses.value = firebaseService.getCoursesForStudent()
+                loadStudentConsents()
+            } else {
+                loadTeacherConsents()
             }
-            // Fetch users if admin
-            loadAllUsers()
         }
     }
 
-    fun clearUserMessage() {
-        _userMessage.value = null
+    fun loadTeacherConsents() {
+        viewModelScope.launch { _consents.value = firebaseService.getConsentsForTeacher() }
     }
 
-    fun setSnackbarMessage(message: String) {
-        _userMessage.value = message
+    fun loadStudentConsents() {
+        viewModelScope.launch { _consents.value = firebaseService.getConsentsForStudent() }
     }
 
-    fun switchRole(role: UserRole) {
-        _currentRole.value = role
-        if (role == UserRole.TEACHER) {
-            if (_selectedCourseId.value == null) {
-                _selectedCourseId.value = "course_cs301"
-            }
-            logTeacherAccessForSelectedCourse()
-        }
-        // TODO v2: Support for COUNSELING and ADMIN roles in second release
-        // if (role == UserRole.ADMIN) { loadAllUsers() }
-    }
+    fun clearUserMessage() { _userMessage.value = null }
+    fun setSnackbarMessage(message: String) { _userMessage.value = message }
 
     fun setAuthenticated(isAuth: Boolean, role: UserRole = UserRole.STUDENT) {
         _isAuthenticated.value = isAuth
         _currentRole.value = role
+
+        // EL PIN SOLO SE APLICA SI EL ROL ES ESTUDIANTE
+        _isLocked.value = isAuth && hasPinConfigured() && role == UserRole.STUDENT
+
         if (isAuth) {
             syncFromCloud()
+            if (role == UserRole.TEACHER) loadTeacherConsents()
         }
     }
 
@@ -200,404 +112,171 @@ class InclusiveViewModel(application: Application) : AndroidViewModel(applicatio
         firebaseService.signOut()
         _isAuthenticated.value = false
         _currentRole.value = UserRole.STUDENT
-        _userMessage.value = "Successfully logged out."
+        _studentProfile.value = null
+        _consents.value = emptyList()
+        _courses.value = emptyList()
+        _isLocked.value = false
+        _userMessage.value = "Sesión cerrada."
     }
 
-    fun selectCourse(courseId: String) {
-        _selectedCourseId.value = courseId
-        if (_currentRole.value == UserRole.TEACHER) {
-            logTeacherAccessForSelectedCourse()
-        }
-    }
-
-    fun toggleDiscreetMode() {
-        val newState = !_isDiscreetMode.value
-        _isDiscreetMode.value = newState
-        logAudit(
-            action = AuditActionType.DISCREET_MODE,
-            course = "System Privacy Shield",
-            details = if (newState) "Discreet disguise screen activated by student." else "Discreet disguise deactivated."
-        )
-    }
+    fun hasPinConfigured(): Boolean = prefs.contains("user_pin")
+    fun saveNewPin(newPin: String) { prefs.edit().putString("user_pin", newPin).apply(); _isLocked.value = false; _userMessage.value = "PIN configurado." }
 
     fun toggleLock() {
-        _isLocked.value = !_isLocked.value
+        if (_currentRole.value == UserRole.STUDENT) {
+            if (hasPinConfigured()) { _isLocked.value = !_isLocked.value }
+            else { _userMessage.value = "Configure un PIN primero." }
+        }
     }
 
     fun unlockWithPin(pin: String): Boolean {
-        return if (pin == securityPin) {
-            _isLocked.value = false
-            true
-        } else {
-            false
+        val savedPin = prefs.getString("user_pin", null)
+        return if (pin == savedPin) { _isLocked.value = false; true } else false
+    }
+
+    fun toggleDiscreetMode() {
+        if (_currentRole.value == UserRole.STUDENT) {
+            _isDiscreetMode.value = !_isDiscreetMode.value
         }
     }
 
-    private fun logTeacherAccessForSelectedCourse() {
-        val cId = _selectedCourseId.value ?: return
+    fun selectCourse(courseId: String) { _selectedCourseId.value = courseId }
+
+    fun addCustomCourse(code: String, name: String, teacherName: String, teacherEmail: String) {
         viewModelScope.launch {
-            val course = dao.getAllCourses().find { it.id == cId } ?: return@launch
-            val logEntity = AuditLogEntity(
-                id = "audit_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}",
-                timestampMillis = System.currentTimeMillis(),
-                actorName = course.teacherName,
-                actorRole = UserRole.TEACHER.name,
-                courseName = "${course.code} ${course.name}",
-                actionType = AuditActionType.VIEW_CLASSROOM_PROFILE.name,
-                details = "Instructor accessed classroom accommodations view. Clinical data withheld by student consent rules."
+            val teacherUid = "Kwtm1yJn88ZdhHnibkJgnIHSANE3"
+            val newCourse = Course(
+                id = "course_${System.currentTimeMillis()}", code = code, name = name,
+                teacherId = teacherUid, teacherName = teacherName, semester = "2024-2", schedule = "Por definir"
             )
-            dao.insertAuditLog(logEntity)
-            firebaseService.logAuditEvent(
-                action = AuditActionType.VIEW_CLASSROOM_PROFILE,
-                actorRole = UserRole.TEACHER,
-                courseName = "${course.code} ${course.name}",
-                details = "Instructor accessed classroom accommodations view.",
-                actorNameOverride = course.teacherName
-            )
+            val result = firebaseService.saveCourse(newCourse)
+            result.onSuccess {
+                _courses.value = _courses.value + newCourse
+                _userMessage.value = "Materia agregada exitosamente."
+            }.onFailure { _userMessage.value = "Error al guardar materia: ${it.localizedMessage}" }
         }
     }
 
-    // -------------------------------------------------------------
-    // Full Profile Creation & Firestore Persistence (Feature 6 & 7)
-    // -------------------------------------------------------------
+    fun deleteCourse(courseId: String) {
+        viewModelScope.launch {
+            val result = firebaseService.deleteCourse(courseId)
+            result.onSuccess {
+                _courses.value = _courses.value.filter { it.id != courseId }
+                _userMessage.value = "Materia eliminada."
+            }.onFailure {
+                _userMessage.value = "Error al eliminar: ${it.localizedMessage}"
+            }
+        }
+    }
 
     fun saveFullStudentProfile(profile: StudentProfile) {
         viewModelScope.launch {
-            // 1. Save to local Room database for offline cache
-            val entity = toProfileEntity(profile)
-            dao.insertOrUpdateProfile(entity)
+            val listaApoyosFinal = profile.accommodations.toMutableList()
+            val comm = profile.communicationPreferences
+            val emergencia = profile.emergencyProtocol
 
-            // 2. Persist to Cloud Firestore
-            val result = firebaseService.saveStudentProfile(profile)
-            result.onSuccess {
-                _userMessage.value = "Support Profile successfully saved to Cloud Firestore!"
-            }.onFailure { err ->
-                _userMessage.value = "Saved locally. Cloud sync pending: ${err.localizedMessage}"
-            }
+            if (comm.writtenInstructionsOnly) listaApoyosFinal.add(Accommodation("comm_1", "Instrucciones escritas preferidas", AccommodationCategory.COMMUNICATION, "Disminuye la saturación de la memoria de trabajo"))
+            if (comm.discreetNotifications) listaApoyosFinal.add(Accommodation("comm_2", "Notificaciones discretas", AccommodationCategory.COMMUNICATION, "Comunicación individual o por el portal institucional"))
+            if (comm.avoidPublicSinglingOut) listaApoyosFinal.add(Accommodation("comm_3", "Evitar señalamientos públicos", AccommodationCategory.COMMUNICATION, "No exponer al estudiante ante el grupo o anfiteatro"))
+            if (comm.advanceNoticeOfChanges) listaApoyosFinal.add(Accommodation("comm_4", "Aviso anticipado de cambios", AccommodationCategory.COMMUNICATION, "Reduce la ansiedad ante modificaciones abruptas de itinerario"))
 
-            logAudit(
-                action = AuditActionType.UPDATE_PERMISSIONS,
-                course = "Profile Management",
-                details = "Student saved support profile with ${profile.accommodations.size} accommodations."
-            )
+            if (emergencia.actionsToTake.any { it.contains("pausas", ignoreCase = true) }) listaApoyosFinal.add(Accommodation("strat_1", "Permitir pausas de regulación sensorial", AccommodationCategory.SENSORY_BREAKS, "Permite autorregularse fuera del aula cuando sea necesario"))
+            if (emergencia.actionsToAvoid.any { it.contains("contacto físico", ignoreCase = true) }) listaApoyosFinal.add(Accommodation("strat_2", "Evitar contacto físico sin previo acuerdo", AccommodationCategory.CLASSROOM, "Respeto a los límites de espacio personal"))
+            if (emergencia.actionsToTake.any { it.contains("retirarse", ignoreCase = true) }) listaApoyosFinal.add(Accommodation("strat_3", "Permitir retirarse si experimenta sobrecarga", AccommodationCategory.SENSORY_BREAKS, "Salida ágil sin exigir explicaciones públicas"))
+            if (emergencia.actionsToAvoid.any { it.contains("levantar la voz", ignoreCase = true) }) listaApoyosFinal.add(Accommodation("strat_4", "Evitar levantar la voz", AccommodationCategory.COMMUNICATION, "El tono neutro fomenta la calma y seguridad"))
+
+            val profileConApoyos = profile.copy(accommodations = listaApoyosFinal)
+            _studentProfile.value = profileConApoyos
+
+            val result = firebaseService.saveStudentProfile(profileConApoyos)
+            result.onSuccess { _userMessage.value = "¡Perfil guardado exitosamente!" }
+                .onFailure { _userMessage.value = "Error al guardar: ${it.localizedMessage}" }
         }
     }
 
-    fun grantOrUpdateConsent(
-        courseId: String,
-        shareAccommodations: Boolean,
-        shareComm: Boolean,
-        shareEmergency: Boolean,
-        shareDiagnosis: Boolean
-    ) {
+    fun grantOrUpdateConsent(courseId: String, shareAccommodations: Boolean, shareComm: Boolean, shareEmergency: Boolean, shareDiagnosis: Boolean) {
         viewModelScope.launch {
-            val course = dao.getAllCourses().find { it.id == courseId } ?: return@launch
-            val profile = dao.getStudentProfile("student_sofia_2024") ?: return@launch
-
-            val existing = dao.getConsent(profile.id, course.id)
-            val consentId = existing?.id ?: "consent_${course.id}_${System.currentTimeMillis()}"
+            val course = _courses.value.find { it.id == courseId } ?: return@launch
+            val profile = _studentProfile.value ?: return@launch
+            val studentUid = firebaseService.currentUser?.uid ?: return@launch
+            val teacherUid = course.teacherId
+            val consentId = "consent_${studentUid}_${teacherUid}"
 
             val grant = ConsentGrant(
-                id = consentId,
-                studentId = profile.id,
-                studentName = profile.fullName,
-                teacherId = course.teacherId,
-                teacherName = course.teacherName,
-                courseId = course.id,
-                courseName = "${course.code} ${course.name}",
-                academicTerm = course.semester,
-                shareAccommodations = shareAccommodations,
-                shareCommunicationPrefs = shareComm,
-                shareEmergencyProtocol = shareEmergency,
-                shareClinicalDiagnosis = shareDiagnosis, // Controlled explicitly by student
-                grantedAtMillis = System.currentTimeMillis(),
-                expiresAtMillis = System.currentTimeMillis() + (120L * 24 * 60 * 60 * 1000),
+                id = consentId, studentId = studentUid, studentName = profile.fullName,
+                teacherId = teacherUid, teacherName = course.teacherName, courseId = course.id,
+                courseName = "${course.code} ${course.name}", academicTerm = course.semester,
+                shareAccommodations = shareAccommodations, shareCommunicationPrefs = shareComm,
+                shareEmergencyProtocol = shareEmergency, shareClinicalDiagnosis = shareDiagnosis,
+                grantedAtMillis = System.currentTimeMillis(), expiresAtMillis = System.currentTimeMillis() + (120L * 24 * 60 * 60 * 1000),
                 isRevoked = false
             )
 
-            // 1. Save locally in Room
-            val entity = ConsentGrantEntity(
-                id = grant.id,
-                studentId = grant.studentId,
-                studentName = grant.studentName,
-                teacherId = grant.teacherId,
-                teacherName = grant.teacherName,
-                courseId = grant.courseId,
-                courseName = grant.courseName,
-                academicTerm = grant.academicTerm,
-                shareAccommodations = grant.shareAccommodations,
-                shareCommunicationPrefs = grant.shareCommunicationPrefs,
-                shareEmergencyProtocol = grant.shareEmergencyProtocol,
-                shareClinicalDiagnosis = grant.shareClinicalDiagnosis,
-                grantedAtMillis = grant.grantedAtMillis,
-                expiresAtMillis = grant.expiresAtMillis,
-                isRevoked = grant.isRevoked
-            )
-            dao.insertOrUpdateConsent(entity)
-
-            // 2. Persist to Cloud Firestore
-            firebaseService.saveConsentGrant(grant)
-
-            val details = buildString {
-                append("Permissions configured: Accommodations=$shareAccommodations, ")
-                append("Communication=$shareComm, Emergency=$shareEmergency, ")
-                append("Diagnosis=${if (shareDiagnosis) "Disclosed" else "WITHHELD (Protected)"}.")
-            }
-
-            logAudit(
-                action = if (existing == null) AuditActionType.GRANT_PERMISSIONS else AuditActionType.UPDATE_PERMISSIONS,
-                course = "${course.code} ${course.name}",
-                details = details
-            )
-            _userMessage.value = "Permissions successfully updated for ${course.code}."
+            val result = firebaseService.saveConsentGrant(grant)
+            result.onSuccess {
+                loadStudentConsents()
+                _userMessage.value = "Permisos actualizados."
+            }.onFailure { _userMessage.value = "Error al guardar permisos: ${it.localizedMessage}" }
         }
     }
 
     fun revokeConsent(consentId: String) {
         viewModelScope.launch {
-            val current = consents.value.find { it.id == consentId } ?: return@launch
-            val updated = ConsentGrant(
-                id = current.id,
-                studentId = current.studentId,
-                studentName = current.studentName,
-                teacherId = current.teacherId,
-                teacherName = current.teacherName,
-                courseId = current.courseId,
-                courseName = current.courseName,
-                academicTerm = current.academicTerm,
-                shareAccommodations = false,
-                shareCommunicationPrefs = false,
-                shareEmergencyProtocol = false,
-                shareClinicalDiagnosis = false,
-                grantedAtMillis = current.grantedAtMillis,
-                expiresAtMillis = current.expiresAtMillis,
-                isRevoked = true
-            )
-
-            // Update in Room
-            dao.insertOrUpdateConsent(
-                ConsentGrantEntity(
-                    id = updated.id,
-                    studentId = updated.studentId,
-                    studentName = updated.studentName,
-                    teacherId = updated.teacherId,
-                    teacherName = updated.teacherName,
-                    courseId = updated.courseId,
-                    courseName = updated.courseName,
-                    academicTerm = updated.academicTerm,
-                    shareAccommodations = false,
-                    shareCommunicationPrefs = false,
-                    shareEmergencyProtocol = false,
-                    shareClinicalDiagnosis = false,
-                    grantedAtMillis = updated.grantedAtMillis,
-                    expiresAtMillis = updated.expiresAtMillis,
-                    isRevoked = true
-                )
-            )
-
-            // Update in Cloud Firestore
-            firebaseService.saveConsentGrant(updated)
-
-            logAudit(
-                action = AuditActionType.REVOKE_PERMISSIONS,
-                course = current.courseName,
-                details = "Student exercised ARCO revocation right. Access immediately severed for ${current.teacherName}."
-            )
-            _userMessage.value = "Access revoked for ${current.courseName}. Teacher can no longer view support sheet."
+            val result = firebaseService.revokeConsent(consentId)
+            result.onSuccess {
+                loadStudentConsents()
+                _userMessage.value = "Acceso revocado."
+            }.onFailure { _userMessage.value = "Error al revocar: ${it.localizedMessage}" }
         }
     }
 
-    fun exportAndSharePdf(context: Context, courseName: String, teacherName: String, shareViaWhatsApp: Boolean) {
+    fun exportAndSharePdf(context: Context, courseName: String, teacherName: String, shareViaWhatsApp: Boolean, targetProfile: StudentProfile? = null) {
         viewModelScope.launch {
-            val profile = studentProfile.value ?: return@launch
-            val activeConsents = consents.value
-            val courseConsent = activeConsents.find { it.courseName.contains(courseName, ignoreCase = true) }
+            val profileToUse = targetProfile ?: _studentProfile.value ?: return@launch
 
-            val shareAcc = courseConsent?.shareAccommodations ?: true
-            val shareComm = courseConsent?.shareCommunicationPrefs ?: true
-            val shareEmerg = courseConsent?.shareEmergencyProtocol ?: false
-            val shareDiag = courseConsent?.shareClinicalDiagnosis ?: false
+            val calendar = java.util.Calendar.getInstance()
+            calendar.add(java.util.Calendar.DAY_OF_YEAR, 180)
+            val dateFormat = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault())
+            val expireDate = dateFormat.format(calendar.time)
 
-            val filteredAccommodations = if (shareAcc) profile.accommodations else emptyList()
-            val filteredCommGuidelines = if (shareComm) {
-                listOfNotNull(
-                    if (profile.communicationPreferences.writtenInstructionsOnly) "Provide oral instructions in written format" else null,
-                    if (profile.communicationPreferences.discreetNotifications) "Communicate sensitive feedback discreetly (private email/note)" else null,
-                    if (profile.communicationPreferences.avoidPublicSinglingOut) "Avoid calling out or singling out student publicly in amphitheater" else null,
-                    if (profile.communicationPreferences.advanceNoticeOfChanges) "Provide advance notice before sudden changes to syllabus or deadlines" else null
-                )
-            } else emptyList()
-
-            val filteredEmergency = if (shareEmerg) profile.emergencyProtocol else null
-            val filteredDiagnosis = if (shareDiag) profile.clinicalDetails?.conditionName else null
-
-            val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-            val expiry = dateFmt.format(Date(courseConsent?.expiresAtMillis ?: (System.currentTimeMillis() + 100000000L)))
+            val commPrefs = profileToUse.communicationPreferences
+            val commList = mutableListOf<String>()
+            if (commPrefs.writtenInstructionsOnly) commList.add("Instrucciones escritas preferidas sobre órdenes orales")
+            if (commPrefs.discreetNotifications) commList.add("Notificaciones y retroalimentación discretas")
+            if (commPrefs.avoidPublicSinglingOut) commList.add("Evitar señalamientos o llamadas de atención públicas")
+            if (commPrefs.advanceNoticeOfChanges) commList.add("Aviso anticipado ante cambios importantes de temario o fechas")
 
             val file = pdfExportManager.generateClassroomSupportSheet(
-                studentName = profile.fullName,
-                studentNumber = profile.studentNumber,
-                courseName = courseName,
-                teacherName = teacherName,
-                academicTerm = profile.semester,
-                accommodations = filteredAccommodations,
-                communicationGuidelines = filteredCommGuidelines,
-                emergencyProtocol = filteredEmergency,
-                disclosedDiagnosis = filteredDiagnosis,
-                expiresAtDate = expiry
+                studentName = profileToUse.fullName, studentNumber = profileToUse.studentNumber,
+                courseName = courseName, teacherName = teacherName, academicTerm = profileToUse.semester,
+                accommodations = profileToUse.accommodations,
+                communicationGuidelines = commList,
+                emergencyProtocol = profileToUse.emergencyProtocol,
+                disclosedDiagnosis = profileToUse.clinicalDetails?.conditionName,
+                expiresAtDate = expireDate
             )
-
             _lastExportedFile.value = file
-
-            val actionType = if (shareViaWhatsApp) AuditActionType.PDF_SHARE_WHATSAPP else AuditActionType.PDF_EXPORT_DOCUMENT
-            logAudit(
-                action = actionType,
-                course = courseName,
-                details = "Generated signed PDF document with watermark. Diagnosis status: ${if (filteredDiagnosis != null) "Disclosed" else "WITHHELD"}."
-            )
-
-            if (shareViaWhatsApp) {
-                ShareManager.sharePdfViaShareSheet(context, file, courseName)
-            } else {
-                ShareManager.viewPdfDocument(context, file)
-            }
+            if (shareViaWhatsApp) ShareManager.sharePdfViaShareSheet(context, file, courseName)
+            else ShareManager.viewPdfDocument(context, file)
         }
     }
 
     fun addCustomAccommodation(title: String, category: AccommodationCategory, instruction: String) {
         viewModelScope.launch {
-            val current = dao.getStudentProfile("student_sofia_2024") ?: return@launch
-            val existingList = JsonConverters.jsonToAccommodations(current.accommodationsJson).toMutableList()
-            existingList.add(
-                Accommodation(
-                    id = "acc_${System.currentTimeMillis()}",
-                    title = title,
-                    category = category,
-                    instructionForTeacher = instruction,
-                    isMandatory = true
-                )
-            )
-            val updated = current.copy(accommodationsJson = JsonConverters.accommodationsToJson(existingList))
-            dao.insertOrUpdateProfile(updated)
-            _userMessage.value = "Added accommodation: $title"
+            val current = _studentProfile.value ?: return@launch
+            val existingList = current.accommodations.toMutableList()
+            existingList.add(Accommodation(id = "acc_${System.currentTimeMillis()}", title = title, category = category, instructionForTeacher = instruction, isMandatory = true))
+            saveFullStudentProfile(current.copy(accommodations = existingList))
+            _userMessage.value = "Apoyo agregado: $title"
         }
     }
 
     fun removeAccommodation(accId: String) {
         viewModelScope.launch {
-            val current = dao.getStudentProfile("student_sofia_2024") ?: return@launch
-            val existingList = JsonConverters.jsonToAccommodations(current.accommodationsJson).filter { it.id != accId }
-            val updated = current.copy(accommodationsJson = JsonConverters.accommodationsToJson(existingList))
-            dao.insertOrUpdateProfile(updated)
-            _userMessage.value = "Accommodation removed."
+            val current = _studentProfile.value ?: return@launch
+            val updatedList = current.accommodations.filter { it.id != accId }
+            saveFullStudentProfile(current.copy(accommodations = updatedList))
+            _userMessage.value = "Apoyo eliminado."
         }
-    }
-
-    fun verifyProfileCounseling(counselorName: String) {
-        viewModelScope.launch {
-            val current = dao.getStudentProfile("student_sofia_2024") ?: return@launch
-            val updated = current.copy(
-                isVerifiedByCounseling = true,
-                verifiedBy = counselorName,
-                verificationTimestamp = System.currentTimeMillis()
-            )
-            dao.insertOrUpdateProfile(updated)
-            logAudit(
-                action = AuditActionType.PROFILE_VERIFIED,
-                course = "Institutional Health Registry",
-                details = "Institutional validation confirmed by $counselorName with university accreditation stamp."
-            )
-            _userMessage.value = "Profile officially verified by $counselorName."
-        }
-    }
-
-    fun loadAllUsers() {
-        viewModelScope.launch {
-            _allUsers.value = firebaseService.getAllUsers()
-        }
-    }
-
-    fun approveInstitutionalRole(targetUid: String, newRole: String) {
-        viewModelScope.launch {
-            val res = firebaseService.assignUserRole(targetUid, newRole)
-            res.onSuccess {
-                _userMessage.value = "Approved institutional role: $newRole for UID: $targetUid"
-                loadAllUsers()
-            }.onFailure { err ->
-                _userMessage.value = "Role update failed: ${err.localizedMessage}"
-            }
-        }
-    }
-
-    private fun logAudit(action: AuditActionType, course: String, details: String) {
-        viewModelScope.launch {
-            val role = _currentRole.value
-            val actorName = when (role) {
-                UserRole.STUDENT -> "Sofía Hernández Cruz (Estudiante)"
-                UserRole.TEACHER -> "Docente Titular (Prof. Ruiz / Delgado)"
-                // TODO v2: UserRole.COUNSELING -> "Dr. Elena Morales (Orientación)"
-                // TODO v2: UserRole.ADMIN -> "Oficina de Auditoría y Cumplimiento"
-            }
-            dao.insertAuditLog(
-                AuditLogEntity(
-                    id = "audit_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}",
-                    timestampMillis = System.currentTimeMillis(),
-                    actorName = actorName,
-                    actorRole = role.name,
-                    courseName = course,
-                    actionType = action.name,
-                    details = details
-                )
-            )
-            firebaseService.logAuditEvent(
-                action = action,
-                actorRole = role,
-                courseName = course,
-                details = details,
-                actorNameOverride = actorName
-            )
-        }
-    }
-
-    private fun toProfileEntity(profile: StudentProfile): StudentProfileEntity {
-        return StudentProfileEntity(
-            id = profile.id,
-            studentNumber = profile.studentNumber,
-            fullName = profile.fullName,
-            program = profile.program,
-            semester = profile.semester,
-            contactEmail = profile.contactEmail,
-            contactPhone = profile.contactPhone,
-            clinicalConditionName = profile.clinicalDetails?.conditionName,
-            isVerifiedByCounseling = profile.clinicalDetails?.isVerifiedByCounseling ?: false,
-            verifiedBy = profile.clinicalDetails?.verifiedBy,
-            verificationTimestamp = profile.clinicalDetails?.verificationTimestamp ?: 0L,
-            accommodationsJson = JsonConverters.accommodationsToJson(profile.accommodations),
-            communicationPrefsJson = JsonConverters.communicationPrefsToJson(profile.communicationPreferences),
-            emergencyProtocolJson = JsonConverters.emergencyProtocolToJson(profile.emergencyProtocol)
-        )
-    }
-
-    private fun toDomainProfile(entity: StudentProfileEntity): StudentProfile {
-        return StudentProfile(
-            id = entity.id,
-            studentNumber = entity.studentNumber,
-            fullName = entity.fullName,
-            program = entity.program,
-            semester = entity.semester,
-            contactEmail = entity.contactEmail,
-            contactPhone = entity.contactPhone,
-            clinicalDetails = if (entity.clinicalConditionName != null) {
-                ClinicalDetails(
-                    conditionName = entity.clinicalConditionName,
-                    isVerifiedByCounseling = entity.isVerifiedByCounseling,
-                    verifiedBy = entity.verifiedBy ?: "Student Wellbeing Center",
-                    verificationTimestamp = entity.verificationTimestamp
-                )
-            } else null,
-            accommodations = JsonConverters.jsonToAccommodations(entity.accommodationsJson),
-            communicationPreferences = JsonConverters.jsonToCommunicationPrefs(entity.communicationPrefsJson),
-            emergencyProtocol = JsonConverters.jsonToEmergencyProtocol(entity.emergencyProtocolJson)
-        )
     }
 }
